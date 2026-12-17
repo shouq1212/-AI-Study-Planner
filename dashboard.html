@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>AI Study Planner – Admin dashboard</title>
+<style>
+:root{--tx:#1B1936;--mut:#625F7E;--pri:#5B4FD6;--pl:#ECEAFB;--bd:#d9d6ee;--field:#756DB0}
+*{box-sizing:border-box}body{margin:0;font:16px/1.5 system-ui,sans-serif;color:var(--tx);background:#fff}
+main{max-width:960px;margin:auto;padding:16px}h1{color:var(--pri);font-size:24px}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
+.card{border:1px solid var(--bd);border-radius:14px;padding:14px;background:var(--pl);min-width:0}
+.card b{display:block;font-size:30px;color:var(--pri)}.mut{color:var(--mut);font-size:14px}
+input,button{font:inherit;min-height:48px;border-radius:12px;padding:0 14px;width:100%;margin-bottom:10px}
+input{border:1px solid var(--field)}button{background:var(--pri);color:#fff;border:0;cursor:pointer}
+table{width:100%;border-collapse:collapse}td,th{padding:8px;text-align:start;border-bottom:1px solid var(--bd)}
+[hidden]{display:none}
+</style></head><body><main>
+<h1>Usability dashboard</h1>
+<form id="login" style="max-width:360px"><label>Admin email<input id="em" type="email" required autocomplete="username"></label><label>Password<input id="pw" type="password" required autocomplete="current-password"></label><button>Sign in</button></form>
+<p id="msg" role="status"></p>
+<section id="dash" hidden>
+<p class="mut" id="stamp"></p><div class="grid" id="cards"></div>
+<h2>Screen drop-off</h2><table><thead><tr><th>Screen</th><th>Visits</th><th>Left unfinished</th><th>Rate</th></tr></thead><tbody id="drops"></tbody></table>
+<p class="mut">Figures are self-reported by the app, from verified accounts, since tracking was added.</p>
+<button id="out" style="max-width:200px">Sign out</button></section>
+</main>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script><script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script><script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script>
+const FIREBASE_CONFIG={apiKey:'AIzaSyAPJywqdGXqKoxjNMZFGTizJMqG94A0qkc',authDomain:'ai-study-planner-3ae23.firebaseapp.com',projectId:'ai-study-planner-3ae23',appId:'1:797850610658:web:6d4dd7b36c02f36b3e67bb'};
+firebase.initializeApp(FIREBASE_CONFIG);
+const auth=firebase.auth(),db=firebase.firestore(),$=id=>document.getElementById(id);
+let stop=null,run=0;
+const say=t=>{$('msg').textContent=t};
+const el=(tag,text)=>{const e=document.createElement(tag);e.textContent=text;return e};
+function draw(snap){
+  const D=snap.docs.map(d=>d.data()),has=k=>D.some(d=>k in d),sum=k=>D.reduce((a,d)=>a+(+d[k]||0),0);
+  const pct=(a,b)=>b?Math.min(100,Math.round(a/b*100))+'%':'N/A',total=k=>has(k)?String(sum(k)):'N/A';
+  const sus=D.map(d=>d.susScore).filter(x=>typeof x==='number'),senti=D.map(d=>d.sentiment).filter(Boolean);
+  const secs=sum('tDone')?Math.round(sum('taskMs')/sum('tDone')/1000):null;
+  const cards=[['Users with analytics',D.length?String(D.length):'N/A','Verified users who opened the updated app'],
+    ['Task completion rate',pct(sum('tDone'),sum('tStart')),'Add task and create plan'],
+    ['Average time on task',secs===null?'N/A':secs+' s','Completed tasks only'],
+    ['Average SUS score',sus.length?(sus.reduce((a,b)=>a+b,0)/sus.length).toFixed(1):'N/A',sus.length+' responses'],
+    ['Repeated form errors',total('repeatedErrors'),'All form errors: '+total('formErrors')],
+    ['Hesitation events',total('hesitations'),''],['High-contrast activations',total('hcOn'),''],['Simplified-mode activations',total('simpleOn'),''],
+    ['Feedback sentiment',senti.length?pct(senti.filter(x=>x==='positive').length,senti.length)+' positive':'N/A',['positive','neutral','negative'].map(k=>k+': '+senti.filter(x=>x===k).length).join(', ')]];
+  $('cards').replaceChildren(...cards.map(([t,v,n])=>{const c=el('div','');c.className='card';const note=el('span',n);note.className='mut';c.append(el('span',t),el('b',v),note);return c}));
+  $('drops').replaceChildren(...[['add','Add task'],['hours','Study preferences'],['conflict','Conflict'],['generating','Generating'],['plan','Plan preview']].map(([k,name])=>{const r=el('tr','');r.append(...[name,total('v_'+k),has('v_'+k)?String(sum('d_'+k)):'N/A',pct(sum('d_'+k),sum('v_'+k))].map(x=>el('td',x)));return r}));
+  $('stamp').textContent=(snap.metadata.fromCache?'Cached data, waiting for the server. ':'Live. ')+'Updated '+new Date().toLocaleTimeString();
+}
+function reset(){if(stop)stop();stop=null;$('dash').hidden=true;$('cards').replaceChildren();$('drops').replaceChildren()}
+auth.onAuthStateChanged(async u=>{const mine=++run;reset();$('login').hidden=!!u;if(!u)return;
+  say('Checking access…');
+  try{const a=await db.collection('monitoringAdmins').doc(u.uid).get();if(mine!==run)return;
+    if(!a.exists||!u.emailVerified)throw Error('denied');
+    stop=db.collection('analytics').onSnapshot(s=>{say('');$('dash').hidden=false;draw(s)},()=>{reset();say('Could not read analytics. Check the Firestore rules.');$('login').hidden=false;auth.signOut()})}
+  catch(e){if(mine!==run)return;await auth.signOut();say('This account does not have admin access.')}});
+$('login').onsubmit=e=>{e.preventDefault();say('Signing in…');auth.signInWithEmailAndPassword($('em').value.trim(),$('pw').value).then(()=>{$('pw').value=''}).catch(()=>say('Sign-in failed.'))};
+$('out').onclick=()=>{say('');auth.signOut()};
+</script></body></html>
