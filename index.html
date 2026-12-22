@@ -1314,6 +1314,58 @@ V.progress=()=>{const L=S.tasks,n=L.length,d=L.filter(t=>t.done).length,p=n?Math
  <h3>${T('الأوسمة','Achievements')}</h3><div class="pgrid">${badges.map(([on,name])=>`<div class="card" style="${on?'border:2px solid var(--gold)':'border-style:dashed'}"><span class="${on?'pop':''}" style="display:inline-block;${on?'':'filter:grayscale(1);opacity:.45'}">${art('trophy',56)}</span><br><b>${name}</b><br><span class="mut">${on?T('✓ محقق','✓ Earned'):T('لم يُفتح بعد','Locked')}</span></div>`).join('')}</div>
  <div class="card"><h3>${T('حسب المادة','By course')}</h3>${courses}</div>${x?`<div class="card row sp"><b>📝 ${esc(x.title)}</b>${tag(dueLabel(x))}</div>`:''}`};
 
+// Usage analytics. Sends identifiers only: never field values or page text.
+(function(w){
+const IDLE=8000,CAP=120000,clean=s=>String(s||'').replace(/[^\w-]/g,'').slice(0,40);
+const rnd=()=>Math.random().toString(36).slice(2,12);
+let o,sid=rnd(),page='',task='',run='',last=0,target='';
+const ok=()=>o&&o.consent()===true&&o.auth.currentUser&&o.auth.currentUser.emailVerified;
+function anon(){const k='at_anon_'+o.auth.currentUser.uid;try{let v=localStorage.getItem(k);if(!v)localStorage.setItem(k,v=rnd());return v}catch(e){return sid}}
+function send(t,x){if(!ok())return;o.db.collection('events').add(Object.assign({t,sid,anon:anon(),ver:clean(o.version),ts:Date.now(),page,task,run,field:'',code:'',ms:0},x)).catch(()=>{})}
+const IDS=/^(title|course|hrs|dtime|pam|brkLen|sesLen|perDay|hcBtn|langBtn|menuBtn)$/;
+function label(n){const v=['data-k','data-act','data-go','data-pj'].map(a=>n.getAttribute(a)).find(Boolean);
+  if(v&&!v.includes('@'))return clean(v.split(':')[0].replace(/\./g,'_'));return IDS.test(n.id)?n.id:n.tagName.toLowerCase()}
+function flush(){const ms=last?Date.now()-last:0;if(ms>=IDLE)send('hes',{field:target,ms:Math.min(ms,CAP)});last=0}
+function active(e){flush();if(document.hidden)return;last=Date.now();
+  const n=e&&e.target&&e.target.closest&&e.target.closest('[data-k],[data-act],[data-go],[data-pj],input,select,textarea,button,a');
+  if(n)target=label(n)}
+w.AT={
+ init(opts){o=opts;['pointerdown','pointermove','keydown','input','scroll','focusin'].forEach(n=>document.addEventListener(n,active,{capture:true,passive:true}));
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)flush();else last=Date.now()});
+  w.addEventListener('blur',flush);w.addEventListener('focus',()=>{last=Date.now()});last=Date.now()},
+ page(p){flush();page=clean(p);target='';last=Date.now();send('nav')},
+ error(field,code){send('error',{field:clean(field),code:clean(code)})},
+ start(name){if(run&&task===clean(name))return;if(run)this.abandon();task=clean(name);run=rnd();send('start')},
+ step(name){if(run)send('step',{field:clean(name)})},
+ done(){if(run)send('done');task=run=''},
+ reset(){task=run=page=target='';sid=rnd()},
+ abandon(){if(run)send('abandon');task=run=''}
+};
+})(window);
+
+/* ===== Session analytics: needs its own consent (axv2), sends identifiers only ===== */
+const APP_VERSION='2.0.0';
+const evKey=u=>'axv2:'+u.uid;
+const evOn=()=>{const u=axOn();return !!u&&DB.get(evKey(u),null)===true};
+AT.init({db:{collection:n=>FB.db.collection(n)},auth:{get currentUser(){return FB.auth&&FB.auth.currentUser}},consent:evOn,version:APP_VERSION});
+let evSeen='',evUid=null;
+function evPage(){const u=axOn(),id=u?u.uid:null;if(id!==evUid){evUid=id;evSeen='';AT.reset()}
+  if(evOn()&&S.scr!==evSeen){evSeen=S.scr;AT.page(S.scr);if(AX.attempt&&AX.attempt.kind==='plan')AT.step(S.scr)}}
+const evRender=render;render=function(){evRender();evPage()};
+const evStart=axStart;axStart=function(kind){evStart(kind);evPage();AT.start(kind)};
+const evFinish=axFinish;axFinish=function(ok){const had=!!AX.attempt;evFinish(ok);if(had)ok?AT.done():AT.abandon()};
+document.addEventListener('focusin',e=>{if(AX.attempt&&AX.attempt.kind==='add'&&e.target.matches('input,select,textarea'))AT.step(e.target.id||e.target.tagName==='SELECT'&&'select'||'field')});
+const evTrack=trackError;trackError=function(field,msg){evTrack(field,msg);if(field==='login')return;
+  const m=String(msg).split('; ');field.split(', ').forEach((f,i)=>{const x=m[i]||'';
+    AT.error(f,/passed/i.test(x)?'past_date':/choose|enter|required/i.test(x)?'missing':'invalid')})};
+const evAsk=()=>`<div class="card"><h3>${T('تحليلات الجلسة','Session analytics')}</h3><p>${T('هل توافق على تسجيل تسلسل تنقلك والأخطاء وأوقات التردد والمهام غير المكتملة بمعرّف عشوائي، دون أي محتوى تكتبه؟','May we record your navigation, errors, pauses and unfinished tasks under a random ID, without anything you type?')}</p><button class="chip" data-act="axv2yes">${T('أوافق','Allow')}</button> <button class="chip" data-act="axv2no">${T('لا','No thanks')}</button></div>`;
+const evHome=V.home;V.home=()=>{const u=axOn();return(u&&DB.get(evKey(u),null)===null?evAsk():'')+evHome()};
+const evProfile=V.profile;V.profile=()=>{const u=axOn();return evProfile()+(!u?'':evOn()?`<div class="card">${T('تحليلات الجلسة مفعّلة','Session analytics is on')} <button class="chip" data-act="axv2no">${T('إيقاف','Turn off')}</button></div>`:evAsk())};
+const evAct=act;act=function(a){const u=axUser();
+  if(u&&(a==='axv2yes'||a==='axv2no')){DB.set(evKey(u),a==='axv2yes');evSeen='';return render()}
+  if(u&&a==='axno')DB.set(evKey(u),false);
+  return evAct(a)};
+
 logEv('sys','Session started');render();
 </script>
 </body>
