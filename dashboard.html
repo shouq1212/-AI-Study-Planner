@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>AI Study Planner – Admin dashboard</title>
+<style>
+:root{--tx:#1B1936;--mut:#625F7E;--pri:#5B4FD6;--pl:#ECEAFB;--bd:#d9d6ee;--field:#756DB0}
+*{box-sizing:border-box}body{margin:0;font:16px/1.5 system-ui,sans-serif;color:var(--tx);background:#fff}
+main{max-width:1100px;margin:auto;padding:16px}h1{color:var(--pri);font-size:24px}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
+.card{border:1px solid var(--bd);border-radius:14px;padding:14px;background:var(--pl);min-width:0}
+.card b{display:block;font-size:30px;color:var(--pri)}.mut{color:var(--mut);font-size:14px}
+input,button{font:inherit;min-height:48px;border-radius:12px;padding:0 14px;width:100%;margin-bottom:10px}
+input{border:1px solid var(--field)}button{background:var(--pri);color:#fff;border:0;cursor:pointer}
+table{width:100%;border-collapse:collapse}td,th{padding:8px;text-align:start;border-bottom:1px solid var(--bd)}
+[hidden]{display:none}
+h2{font-size:18px;margin:28px 0 8px;color:var(--pri)}.scroll{overflow:auto;max-height:420px}
+select{font:inherit;min-height:48px;border-radius:12px;border:1px solid var(--field);width:100%;background:#fff}
+.bar{display:grid;grid-template-columns:minmax(90px,180px) 1fr 48px;gap:8px;align-items:center;cursor:pointer;background:none;color:var(--tx);text-align:start;margin:0;padding:0;min-height:36px}
+.bar i{display:block;height:14px;border-radius:7px;background:var(--pri)}
+</style></head><body><main>
+<h1>Usability dashboard</h1>
+<form id="login" style="max-width:360px"><label>Admin email<input id="em" type="email" required autocomplete="username"></label><label>Password<input id="pw" type="password" required autocomplete="current-password"></label><button>Sign in</button></form>
+<p id="msg" role="status"></p>
+<section id="dash" hidden>
+<p class="mut" id="stamp"></p><div class="grid" id="cards"></div>
+<h2>Screen drop-off</h2><table><thead><tr><th>Screen</th><th>Visits</th><th>Left unfinished</th><th>Rate</th></tr></thead><tbody id="drops"></tbody></table>
+<p class="mut">Figures are self-reported by the app, from verified accounts, since tracking was added.</p>
+<h2>Detailed analytics</h2><p class="mut" id="note"></p>
+<div class="grid" id="filters">
+<label>User<select id="fanon"></select></label><label>Session<select id="fsid"></select></label><label>Page<select id="fpage"></select></label><label>Task<select id="ftask"></select></label>
+<label>From<input type="date" id="ffrom"></label><label>To<input type="date" id="fto"></label></div>
+<h2>Friction heatmap</h2><p class="mut">Darker means more friction. Select a page to filter.</p><div class="scroll" id="heat"></div>
+<h2>Smart UX insights</h2><ul id="tips"></ul>
+<h2>Task funnels</h2><div id="chart"></div><div class="scroll" id="funnel"></div>
+<h2>Errors</h2><div class="scroll" id="errors"></div>
+<h2>Hesitation (8 s or more)</h2><div class="scroll" id="hes"></div>
+<h2>Session timeline</h2><p class="mut">Choose a session above.</p><div class="scroll" id="journey"></div>
+<h2>Before and after</h2><div class="grid"><label>Before<select id="va"></select></label><label>After<select id="vb"></select></label></div><div class="scroll" id="compare"></div>
+<button id="out" style="max-width:200px">Sign out</button></section>
+</main>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script><script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script><script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script>
+/*logic*/
+const STALE=18e5;
+function analyze(E,f={},now=Date.now()){
+  const day=t=>new Date(t).toLocaleDateString('en-CA');
+  E=E.filter(e=>(!f.anon||e.anon===f.anon)&&(!f.sid||e.sid===f.sid)&&(!f.task||e.task===f.task)&&(!f.from||day(e.ts)>=f.from)&&(!f.to||day(e.ts)<=f.to)).sort((a,b)=>a.ts-b.ts);
+  const R={};E.forEach(e=>{if(!e.run)return;const r=R[e.run]||(R[e.run]={task:e.task,anon:e.anon,pages:new Set,step:'start',state:'',ts:0});
+    r.pages.add(e.page);r.page=e.page;r.ts=e.ts;if(e.t==='step')r.step=e.field;if(e.t==='done')r.state='completed';if(e.t==='abandon')r.state='abandoned'});
+  const runs=Object.values(R).filter(r=>!f.page||r.pages.has(f.page));
+  runs.forEach(r=>r.state=r.state||(now-r.ts>STALE?'abandoned':'open'));
+  const ev=E.filter(e=>!f.page||e.page===f.page),errors=ev.filter(e=>e.t==='error'),hes=ev.filter(e=>e.t==='hes');
+  const pages=[...new Set(ev.map(e=>e.page).filter(Boolean))].map(p=>{
+    const n=ev.filter(e=>e.page===p&&e.t==='nav').length,er=errors.filter(e=>e.page===p).length,h=hes.filter(e=>e.page===p).length;
+    const touched=runs.filter(r=>r.pages.has(p)),drop=touched.filter(r=>r.state==='abandoned'&&r.page===p).length;
+    const rate={er:er/Math.max(n,1),h:h/Math.max(n,1),drop:touched.length?drop/touched.length:0};
+    return{p,n,er,h,drop,runs:touched.length,rate,score:Math.min(rate.er,1)+Math.min(rate.h,1)+rate.drop}}).sort((a,b)=>b.score-a.score);
+  const tips=[];
+  pages.forEach(x=>{if(x.n<5)return;
+    if(x.rate.er>=.3)tips.push(x.p+': '+x.er+' errors in '+x.n+' visits. Add inline hints and validate as people go.');
+    if(x.rate.h>=.3)tips.push(x.p+': '+x.h+' hesitations in '+x.n+' visits. Clarify labels and make the next action obvious.');
+    if(x.runs>=5&&x.rate.drop>=.25)tips.push(x.p+': '+x.drop+' of '+x.runs+' tasks stopped here. Shorten this step or save progress.')});
+  return{ev,runs,errors,hes,pages,tips};
+}
+function metrics(E,now){const a=analyze(E,{},now),s=new Set(E.map(e=>e.sid)).size,c=a.runs.filter(r=>r.state!=='open'),done=c.filter(r=>r.state==='completed').length;
+  return{Sessions:s,'Completion %':c.length?Math.round(done/c.length*100):null,'Errors per session':s?+(a.errors.length/s).toFixed(2):null,'Hesitations per session':s?+(a.hes.length/s).toFixed(2):null}}
+/*end*/
+</script>
+<script>
+const FIREBASE_CONFIG={apiKey:'AIzaSyAPJywqdGXqKoxjNMZFGTizJMqG94A0qkc',authDomain:'ai-study-planner-3ae23.firebaseapp.com',projectId:'ai-study-planner-3ae23',appId:'1:797850610658:web:6d4dd7b36c02f36b3e67bb'};
+firebase.initializeApp(FIREBASE_CONFIG);
+const auth=firebase.auth(),db=firebase.firestore(),$=id=>document.getElementById(id);
+let stop=null,run=0;
+const say=t=>{$('msg').textContent=t};
+const el=(tag,text)=>{const e=document.createElement(tag);e.textContent=text;return e};
+function draw(snap){
+  const D=snap.docs.map(d=>d.data()),has=k=>D.some(d=>k in d),sum=k=>D.reduce((a,d)=>a+(+d[k]||0),0);
+  const pct=(a,b)=>b?Math.min(100,Math.round(a/b*100))+'%':'N/A',total=k=>has(k)?String(sum(k)):'N/A';
+  const sus=D.map(d=>d.susScore).filter(x=>typeof x==='number'),senti=D.map(d=>d.sentiment).filter(Boolean);
+  const secs=sum('tDone')?Math.round(sum('taskMs')/sum('tDone')/1000):null;
+  const cards=[['Users with analytics',D.length?String(D.length):'N/A','Verified users who opened the updated app'],
+    ['Task completion rate',pct(sum('tDone'),sum('tStart')),'Add task and create plan'],
+    ['Average time on task',secs===null?'N/A':secs+' s','Completed tasks only'],
+    ['Average SUS score',sus.length?(sus.reduce((a,b)=>a+b,0)/sus.length).toFixed(1):'N/A',sus.length+' responses'],
+    ['Repeated form errors',total('repeatedErrors'),'All form errors: '+total('formErrors')],
+    ['Hesitation events',total('hesitations'),''],['High-contrast activations',total('hcOn'),''],['Simplified-mode activations',total('simpleOn'),''],
+    ['Feedback sentiment',senti.length?pct(senti.filter(x=>x==='positive').length,senti.length)+' positive':'N/A',['positive','neutral','negative'].map(k=>k+': '+senti.filter(x=>x===k).length).join(', ')]];
+  $('cards').replaceChildren(...cards.map(([t,v,n])=>{const c=el('div','');c.className='card';const note=el('span',n);note.className='mut';c.append(el('span',t),el('b',v),note);return c}));
+  $('drops').replaceChildren(...[['add','Add task'],['hours','Study preferences'],['conflict','Conflict'],['generating','Generating'],['plan','Plan preview']].map(([k,name])=>{const r=el('tr','');r.append(...[name,total('v_'+k),has('v_'+k)?String(sum('d_'+k)):'N/A',pct(sum('d_'+k),sum('v_'+k))].map(x=>el('td',x)));return r}));
+  $('stamp').textContent=(snap.metadata.fromCache?'Cached data, waiting for the server. ':'Live. ')+'Updated '+new Date().toLocaleTimeString();
+}
+let E=[],stop2=null;
+const opt=(id,vals,all)=>{const s=$(id),v=s.value;s.replaceChildren(...(all?[['',all]]:[]).concat(vals.map(x=>[x,x])).map(([a,b])=>{const o=el('option',b);o.value=a;return o}));s.value=vals.includes(v)?v:(all?'':vals[0]||'')};
+function table(id,head,rows){const t=el('table',''),h=el('tr','');h.append(...head.map(x=>el('th',x)));t.append(h,...rows.slice(0,200).map(r=>{const tr=el('tr','');tr.append(...r.map(x=>el('td',String(x))));return tr}));$(id).replaceChildren(rows.length?t:el('p','No data for these filters yet.'))}
+const group=(list,key)=>{const m={};list.forEach(x=>(m[key(x)]=m[key(x)]||[]).push(x));return Object.values(m)};
+function render(){
+  const uniq=k=>[...new Set(E.map(e=>e[k]).filter(Boolean))];
+  [['fanon','anon'],['fsid','sid'],['fpage','page'],['ftask','task']].forEach(([i,k])=>opt(i,uniq(k),'All'));
+  const vers=uniq('ver').sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})),first=!$('va').value;
+  opt('va',vers);opt('vb',vers);if(first&&vers.length)$('vb').value=vers[vers.length-1];
+  const a=analyze(E,{anon:$('fanon').value,sid:$('fsid').value,page:$('fpage').value,task:$('ftask').value,from:$('ffrom').value,to:$('fto').value});
+  table('heat',['Page','Visits','Errors','Hesitations','Drop-offs'],a.pages.map(x=>[x.p,x.n,x.er,x.h,x.drop]));
+  $('heat').querySelectorAll('tr').forEach((tr,i)=>{if(!i)return;const x=a.pages[i-1];[[2,x.rate.er],[3,x.rate.h],[4,x.rate.drop]].forEach(([c,v])=>tr.children[c].style.background='rgba(91,79,214,'+Math.min(v,1)*.45+')');tr.style.cursor='pointer';tr.onclick=()=>{$('fpage').value=x.p;render()}});
+  $('tips').replaceChildren(...(a.tips.length?a.tips:['No rule triggered. Rules need at least 5 visits to a page.']).map(t=>el('li',t)));
+  const tasks=group(a.runs,r=>r.task),max=Math.max(1,...tasks.map(g=>g.length));
+  $('chart').replaceChildren(...tasks.map(g=>{const b=el('button',''),i=el('i','');b.className='bar';i.style.width=g.length/max*100+'%';b.append(el('span',g[0].task),i,el('span',String(g.length)));b.onclick=()=>{$('ftask').value=g[0].task;render()};return b}));
+  const n=(g,s)=>g.filter(r=>r.state===s).length;
+  table('funnel',['Task','Started','Completed','Abandoned','In progress','Stopped at (page / step: count)'],tasks.map(g=>[g[0].task,g.length,n(g,'completed'),n(g,'abandoned'),n(g,'open'),group(g.filter(r=>r.state==='abandoned'),r=>r.page+' / '+r.step).map(s=>s[0].page+' / '+s[0].step+': '+s.length).join(', ')||'None']));
+  table('errors',['Page','Field','Error type','Anonymous user','Count'],group(a.errors,e=>[e.page,e.field,e.code,e.anon].join()).sort((x,y)=>y.length-x.length).map(g=>[g[0].page,g[0].field,g[0].code,g[0].anon,g.length]));
+  table('hes',['Time','Page','Element','Seconds','Anonymous user'],a.hes.slice().reverse().map(e=>[new Date(e.ts).toLocaleString(),e.page,e.field,Math.round(e.ms/1000),e.anon]));
+  const names={nav:'Opened page',error:'Error',hes:'Hesitation',start:'Started task',step:'Reached step',done:'Completed task',abandon:'Left task unfinished'};
+  table('journey',['Time','Event','Page','Task','Detail'],$('fsid').value?a.ev.map(e=>[new Date(e.ts).toLocaleTimeString(),names[e.t]||e.t,e.page,e.task,[e.field,e.code,e.ms?Math.round(e.ms/1000)+' s':''].filter(Boolean).join(' ')]):[]);
+  const of=v=>metrics(E.filter(e=>e.ver===$(v).value)),A=of('va'),B=of('vb'),show=x=>x===null?'N/A':x;
+  table('compare',['Metric','Before','After','Change'],vers.length?Object.keys(A).map(k=>[k,show(A[k]),show(B[k]),A[k]===null||B[k]===null?'N/A':(B[k]>A[k]?'+':'')+ +(B[k]-A[k]).toFixed(2)]):[]);
+}
+['fanon','fsid','fpage','ftask','ffrom','fto','va','vb'].forEach(i=>$(i).onchange=render);
+function reset(){if(stop2)stop2();stop2=null;E=[];['heat','tips','chart','funnel','errors','hes','journey','compare'].forEach(i=>$(i).replaceChildren());if(stop)stop();stop=null;$('dash').hidden=true;$('cards').replaceChildren();$('drops').replaceChildren()}
+auth.onAuthStateChanged(async u=>{const mine=++run;reset();$('login').hidden=!!u;if(!u)return;
+  say('Checking access…');
+  try{const a=await db.collection('monitoringAdmins').doc(u.uid).get();if(mine!==run)return;
+    if(!a.exists||!u.emailVerified)throw Error('denied');
+    stop=db.collection('analytics').onSnapshot(s=>{say('');$('dash').hidden=false;draw(s)},()=>{reset();say('Could not read analytics. Check the Firestore rules.');$('login').hidden=false;auth.signOut()});
+    stop2=db.collection('events').orderBy('ts','desc').limit(5000).onSnapshot(s=>{E=s.docs.map(d=>d.data());$('note').textContent=E.length>=5000?'Showing the latest 5,000 events only.':'Consented sessions from verified accounts. Filters apply to this part only.';render()},()=>{$('note').textContent='Could not read events. Add the new Firestore rule.'})}
+  catch(e){if(mine!==run)return;await auth.signOut();say('This account does not have admin access.')}});
+$('login').onsubmit=e=>{e.preventDefault();say('Signing in…');auth.signInWithEmailAndPassword($('em').value.trim(),$('pw').value).then(()=>{$('pw').value=''}).catch(()=>say('Sign-in failed.'))};
+$('out').onclick=()=>{say('');auth.signOut()};
+</script></body></html>
